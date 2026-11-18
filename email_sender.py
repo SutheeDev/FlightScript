@@ -1,15 +1,15 @@
 import html
 import os
-import smtplib
+import time
 from datetime import date, datetime, timedelta
-from email.message import EmailMessage
 
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
 
-SMTP_HOST = "smtp.gmail.com"
-SMTP_PORT = 587
+BREVO_URL = "https://api.brevo.com/v3/smtp/email"
+SENDER_NAME = "Flight Tracker"
 
 
 def _format_duration(minutes: int | None) -> str:
@@ -278,28 +278,49 @@ def _format_html_body(window: list[date], results: list[dict], errors: list[dict
 
 def send_email(window: list[date], results: list[dict], errors: list[dict] | None = None) -> None:
     """Send one email summarizing all results across the outbound-date window."""
-    gmail_address = os.environ.get("GMAIL_ADDRESS")
-    gmail_password = os.environ.get("GMAIL_APP_PASSWORD")
+    sender_address = os.environ.get("GMAIL_ADDRESS")
+    api_key = os.environ.get("BREVO_API_KEY")
     recipient = os.environ.get("EMAIL_RECIPIENT")
     missing = [k for k, v in {
-        "GMAIL_ADDRESS": gmail_address,
-        "GMAIL_APP_PASSWORD": gmail_password,
+        "GMAIL_ADDRESS": sender_address,
+        "BREVO_API_KEY": api_key,
         "EMAIL_RECIPIENT": recipient,
     }.items() if not v]
     if missing:
         raise RuntimeError(f"Missing env vars: {', '.join(missing)}")
 
-    msg = EmailMessage()
-    msg["Subject"] = f"Flight Report - week of {_long_date(window[0])}"
-    msg["From"] = gmail_address
-    msg["To"] = recipient
-    msg.set_content(_format_body(window, results, errors))
-    msg.add_alternative(_format_html_body(window, results, errors), subtype="html")
+    to = [{"email": addr.strip()} for addr in recipient.split(",") if addr.strip()]
+    if not to:
+        raise RuntimeError("EMAIL_RECIPIENT contained no usable addresses")
 
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as smtp:
-        smtp.starttls()
-        smtp.login(gmail_address, gmail_password)
-        smtp.send_message(msg)
+    payload = {
+        "sender": {"email": sender_address, "name": SENDER_NAME},
+        "to": to,
+        "subject": f"Flight Report - week of {_long_date(window[0])}",
+        "textContent": _format_body(window, results, errors),
+        "htmlContent": _format_html_body(window, results, errors),
+    }
+    headers = {"api-key": api_key, "accept": "application/json"}
+
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            resp = requests.post(BREVO_URL, json=payload, headers=headers, timeout=30)
+            resp.raise_for_status()
+            return
+        except requests.exceptions.HTTPError as e:
+            # 4xx means the request itself is wrong (bad key, unverified sender).
+            # Retrying cannot help, so surface it immediately.
+            if e.response is not None and e.response.status_code < 500:
+                raise RuntimeError(
+                    f"Brevo rejected the send ({e.response.status_code}): {e.response.text}"
+                ) from e
+            last_exc = e
+        except requests.exceptions.RequestException as e:
+            last_exc = e
+        if attempt == 0:
+            time.sleep(3)
+    raise last_exc
 
 
 if __name__ == "__main__":

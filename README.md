@@ -69,7 +69,7 @@ The destination list size and trip length are deliberately picked to fit inside 
 flight-tracker/
 ├── main.py           # entry point, date logic + orchestration
 ├── flights.py        # SerpApi calls, parallel fetch, cheapest-option extraction
-├── email_sender.py   # Gmail SMTP, HTML + plain text email formatting
+├── email_sender.py   # Brevo API send, HTML + plain text email formatting
 ├── requirements.txt
 └── .env              # local-only, holds the 4 credentials
 ```
@@ -78,7 +78,7 @@ flight-tracker/
 
 - **Python 3.14**
 - **SerpApi** for Google Flights data
-- **Gmail SMTP** for sending the report (uses an app password, not the account password)
+- **Brevo** transactional email API for sending the report (HTTPS, send-only API key)
 - **Render** as the cron host
 
 ## Setup
@@ -100,12 +100,13 @@ flight-tracker/
    ```
    SERPAPI_KEY=your_serpapi_key
    GMAIL_ADDRESS=you@gmail.com
-   GMAIL_APP_PASSWORD=your_16_char_app_password
+   BREVO_API_KEY=your_brevo_api_key
    EMAIL_RECIPIENT=where_to_send_the_report@example.com
    ```
 
    - **SERPAPI_KEY:** sign up at serpapi.com and copy the key from your dashboard. Free tier covers this script's monthly usage.
-   - **GMAIL_APP_PASSWORD:** generate at myaccount.google.com under Security > 2-Step Verification > App passwords. Do not use your normal Gmail password.
+   - **BREVO_API_KEY:** sign up at brevo.com, verify `GMAIL_ADDRESS` as a sender, then create a Restricted API key with Transactional emails set to All and every other module set to None. Free tier covers this script's usage.
+   - **GMAIL_ADDRESS:** the verified sender address the report is sent from. It no longer needs an app password, only Brevo sender verification.
    - **EMAIL_RECIPIENT:** can be the same as `GMAIL_ADDRESS` if you want to email yourself.
 
 ## Running locally
@@ -124,3 +125,9 @@ Start with `--dry-run` to confirm the date window looks right before spending AP
 ## Deployment
 
 Runs on Render as a weekly cron job, scheduled for Wednesdays. The same 4 environment variables from `.env` are set in the Render dashboard rather than committed to the repo.
+
+### Why Brevo instead of Gmail SMTP
+
+The job originally sent through Gmail SMTP on port 587. From Aug 26 2026 onward every weekly run failed on Render with `SMTPServerDisconnected: Connection unexpectedly closed` during `smtp.login`. The same credentials logged in fine from a laptop, so the app password was valid. Google was dropping the connection based on Render's shared outbound IP reputation, which is not fixable from this end.
+
+Brevo sends over HTTPS on port 443, which cloud hosts do not block, and uses an API key that does not get silently revoked the way a Gmail app password does.
